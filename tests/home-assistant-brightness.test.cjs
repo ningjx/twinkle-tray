@@ -12,6 +12,7 @@ const second = [{ lux: 250, brightness: 10 }, { lux: 350, brightness: 90 }]
 function setup(options = {}, displaySettings = { A: { enabled: true, curve: linear } }) {
     let time = 1000
     let timer = null
+    let writeInterval = 500
     const writes = []
     const reports = []
     const settings = {
@@ -34,6 +35,7 @@ function setup(options = {}, displaySettings = { A: { enabled: true, curve: line
         clearTimer(handle) {
             if (handle === timer) timer = null
         },
+        getWriteInterval: () => writeInterval,
         apply: (id, level) => writes.push([time, id, level]),
         onTargets: targets => reports.push(targets)
     })
@@ -49,7 +51,11 @@ function setup(options = {}, displaySettings = { A: { enabled: true, curve: line
     }
     controller.setMonitors(monitors)
     controller.configure(settings)
-    return { controller, settings, monitors, tick, writes, reports, idle: () => timer === null }
+    return {
+        controller, settings, monitors, tick, writes, reports,
+        setWriteInterval: value => { writeInterval = value },
+        idle: () => timer === null
+    }
 }
 
 test('interpolate in log-lux between arbitrary points, clamp at endpoints and round the output only', () => {
@@ -139,6 +145,36 @@ test('changing the smoothing duration never replays an old change', () => {
     controller.configure(settings)
     assert.ok(idle())
     assert.deepEqual(writes, [[1000, 'one', 66], [1500, 'one', 98]])
+})
+
+test('gradual changes step by the configured size at the display update rate and retarget mid-ramp', () => {
+    const { controller, monitors, tick, writes, idle, setWriteInterval } = setup(
+        { transition: true, step: 10 }, { A: { enabled: true, curve: linear } })
+    monitors.A.brightness = 0
+    setWriteInterval(250)
+    controller.setLux(50)
+    tick(250)
+    tick(250)
+    controller.setLux(10)
+    tick(750)
+    assert.deepEqual(writes, [
+        [1000, 'one', 10], [1250, 'one', 20], [1500, 'one', 30],
+        [1750, 'one', 40], [2000, 'one', 50], [2250, 'one', 52]
+    ])
+    assert.ok(idle())
+})
+
+test('the step is ignored without gradual changes and falls back to five when invalid', () => {
+    const jump = setup({ transition: false, step: 10 })
+    jump.monitors.A.brightness = 0
+    jump.controller.setLux(50)
+    assert.deepEqual(jump.writes, [[1000, 'one', 85]])
+
+    const fallback = setup({ transition: true, step: 0 })
+    fallback.monitors.A.brightness = 0
+    fallback.controller.setLux(50)
+    fallback.tick(500)
+    assert.deepEqual(fallback.writes, [[1000, 'one', 5], [1500, 'one', 10]])
 })
 
 test('manual override affects one screen, renews on interaction and resumes from its new level', () => {

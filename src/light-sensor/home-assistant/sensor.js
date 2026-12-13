@@ -3,7 +3,7 @@ const { HomeAssistantTransport, getWebSocketUrl, validateConfig } = require('./t
 const { HomeAssistantBrightness, isValidCurve } = require('./brightness');
 
 const defaultHomeAssistant = {
-  url: '', entityId: '', smoothingSeconds: 3, threshold: 2, manualPauseMinutes: 5, transition: true, displays: {}
+  url: '', entityId: '', smoothingSeconds: 3, threshold: 2, manualPauseMinutes: 5, transition: true, step: 5, displays: {}
 };
 
 function sanitizeDisplays(value) {
@@ -91,7 +91,7 @@ class HomeAssistantCredentials {
 }
 
 class HomeAssistantSensor {
-  constructor({ credentials, apply, notify, canAdjust = () => true, onRelease = () => {}, Transport = HomeAssistantTransport }) {
+  constructor({ credentials, apply, notify, canAdjust = () => true, onRelease = () => {}, getWriteInterval = () => 500, Transport = HomeAssistantTransport }) {
     this.name = 'homeAssistant';
     this.credentials = credentials;
     this.notify = notify;
@@ -106,6 +106,7 @@ class HomeAssistantSensor {
     this.status = { state: 'disconnected', hasToken: false, currentLux: null, lastReadingAt: null, targets: {}, blocked: false };
     this.brightness = new HomeAssistantBrightness({
       apply,
+      getWriteInterval,
       onTargets: targets => this._publish({ targets })
     });
   }

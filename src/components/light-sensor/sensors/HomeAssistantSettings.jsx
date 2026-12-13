@@ -122,11 +122,11 @@ function ConnectionForm({ T, config, status, setStatus }) {
   );
 }
 
-function NumberSetting({ title, unit, value, max, onChange }) {
+function NumberSetting({ title, unit, value, max, min = 0, onChange }) {
   const [draft, setDraft] = useState(null);
   return (
     <SettingsChild title={title} input={<label className="ha-number">
-      <input type="number" aria-label={title} required min="0" max={max} value={draft ?? value}
+      <input type="number" aria-label={title} required min={min} max={max} value={draft ?? value}
         onChange={e => setDraft(e.target.value)}
         onKeyDown={e => { if (e.key === "Enter") e.target.blur(); }}
         onBlur={e => {
@@ -140,6 +140,7 @@ function NumberSetting({ title, unit, value, max, onChange }) {
 }
 
 function DisplaySettings({ T, monitor, index, config, status, onChange }) {
+  const panelId = useId();
   const [open, setOpen] = useState(index === 0);
   const [resumeFailed, setResumeFailed] = useState(false);
   const target = status.targets?.[monitor.key];
@@ -156,27 +157,36 @@ function DisplaySettings({ T, monitor, index, config, status, onChange }) {
     }
   }
 
+  const name = `#${index + 1} ${getMonitorName(monitor, window.settings.names || {})}`;
+  const toggleOpen = () => setOpen(open => !open);
   return (
     <SettingsChild>
       <div>
-        <div className="ha-display">
-          <label>
-            <input type="checkbox" checked={enabled} data-checked={enabled}
+        <div className="ha-display" onClick={toggleOpen}>
+          <span className="ha-display-name">
+            <input type="checkbox" checked={enabled} data-checked={enabled} aria-label={name}
+              onClick={e => e.stopPropagation()}
               onChange={e => onChange({ enabled: e.target.checked })} />
-            <strong>#{index + 1} {getMonitorName(monitor, window.settings.names || {})}</strong>
-          </label>
-          {enabled && target && <span className="ha-note">
-            {paused
-              ? T.t("SETTINGS_HA_PAUSED", new Date(target.pausedUntil).toLocaleTimeString())
-              : Number.isFinite(target.brightness) && T.t("SETTINGS_HA_TARGET", target.brightness)}
-          </span>}
-          {paused && <button className="button" type="button" onClick={resume}>{T.t("SETTINGS_HA_RESUME")}</button>}
-          <button className="button" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {T.t(open ? "SETTINGS_HA_HIDE_CURVE" : "SETTINGS_HA_EDIT_CURVE")}
+            <strong>{name}</strong>
+          </span>
+          {enabled && target && (paused
+            ? <span className="ha-note">{T.t("SETTINGS_HA_PAUSED", new Date(target.pausedUntil).toLocaleTimeString())}</span>
+            : Number.isFinite(target.brightness) && Number.isFinite(status.currentLux) &&
+              <span className="ha-state ha-reading" data-state="connected">
+                {T.t("SETTINGS_HA_CURRENT", status.currentLux.toLocaleString(), target.brightness)}
+              </span>)}
+          {paused && <button className="button" type="button"
+            onClick={e => { e.stopPropagation(); resume(); }}>{T.t("SETTINGS_HA_RESUME")}</button>}
+          <button type="button" className="ha-disclosure" aria-controls={panelId} aria-expanded={open}
+            aria-label={T.t(open ? "SETTINGS_HA_HIDE_CURVE" : "SETTINGS_HA_EDIT_CURVE")}
+            onClick={e => { e.stopPropagation(); toggleOpen(); }}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </button>
         </div>
         {paused && resumeFailed && <div className="ha-error" role="alert">{T.t("SETTINGS_HA_RESUME_ERROR")}</div>}
-        <div hidden={!open}>
+        <div id={panelId} hidden={!open}>
           <BrightnessCurve T={T} curve={config.curve} lux={status.currentLux}
             onSave={curve => onChange({ curve })} />
         </div>
@@ -248,6 +258,8 @@ export function HomeAssistantSettings({ T, lightSensorSettings, monitors }) {
           value={options.smoothingSeconds ?? 3} max={60} onChange={smoothingSeconds => updateOptions({ smoothingSeconds })} />
         <NumberSetting title={T.t("SETTINGS_HA_THRESHOLD")} unit="%" value={options.threshold ?? 2}
           max={20} onChange={threshold => updateOptions({ threshold })} />
+        <NumberSetting title={T.t("SETTINGS_HA_STEP")} unit="%" min={1} value={options.step ?? 5}
+          max={100} onChange={step => updateOptions({ step })} />
         <NumberSetting title={T.t("SETTINGS_HA_PAUSE")} unit={T.t("GENERIC_MINUTES")}
           value={options.manualPauseMinutes ?? 5} max={120} onChange={manualPauseMinutes => updateOptions({ manualPauseMinutes })} />
         <SettingsChild title={T.t("SETTINGS_HA_TRANSITION")} input={

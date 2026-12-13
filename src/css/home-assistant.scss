@@ -36,7 +36,7 @@
         }
     }
 
-    .ha-actions, .ha-display, .ha-display label, .ha-state, .ha-number {
+    .ha-actions, .ha-display, .ha-display-name, .ha-state, .ha-number {
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
@@ -61,6 +61,8 @@
         &[data-state="unavailable"]::before,
         &[data-state="retrying"]::before { background: var(--ha-warning); }
     }
+
+    .ha-reading { font-weight: 700; }
 
     .ha-form, .ha-curve {
         display: grid;
@@ -93,14 +95,16 @@
         span { min-width: 3em; }
     }
 
-    .ha-display label {
+    .ha-display { cursor: pointer; }
+
+    .ha-display-name {
         flex: 1 1 160px;
         flex-wrap: nowrap;
         min-width: 0;
         font-size: 14px;
-        overflow-wrap: anywhere;
 
-        input { flex-shrink: 0; }
+        strong { overflow-wrap: anywhere; }
+        input { flex-shrink: 0; cursor: pointer; }
     }
 
     .ha-curve {
@@ -149,7 +153,7 @@
             .ha-dot { fill: var(--page-background); }
             .ha-hit { fill: transparent; }
             &[data-dragging="true"] { cursor: grabbing; }
-            &:hover, &:focus-visible, &[aria-pressed="true"], &[data-dragging="true"] {
+            &:hover, &:focus-visible, &[data-dragging="true"] {
                 .ha-hit { fill: var(--ha-accent); fill-opacity: 0.18; }
                 .ha-dot { fill: var(--ha-accent); stroke: var(--page-background); }
             }
@@ -170,7 +174,7 @@
                 stroke-width: 2;
                 fill: var(--ha-ok);
             }
-            &:hover, &:focus-visible, &[aria-pressed="true"] {
+            &:hover, &:focus-visible {
                 circle { stroke: var(--ha-ok); fill: var(--page-background); }
             }
         }
@@ -198,7 +202,7 @@
         white-space: nowrap;
     }
 
-    .ha-reset-curve, .ha-disclosure {
+    .ha-disclosure {
         display: grid;
         place-items: center;
         width: 28px;
@@ -212,24 +216,11 @@
         cursor: pointer;
     }
 
-    .ha-reset-curve {
-        box-shadow: inset 0 0 0 1px var(--button-border);
-        &:hover { background: var(--sidebar-item-hover); }
-        &:active { color: var(--ha-accent); }
-    }
-
     .ha-legend {
         display: flex;
         align-items: center;
         gap: 10px;
         .ha-note { flex: 1; }
-    }
-
-    .ha-preview {
-        font-weight: 600;
-        color: var(--ha-ok);
-        font-variant-numeric: tabular-nums;
-        white-space: nowrap;
     }
 
     &.ha-connection .parent-panel {
@@ -243,11 +234,14 @@
         gap: 10px;
     }
 
-    .ha-disclosure {
-        // Extend the button's hit area to the summary row.
-        &::after { content: ""; position: absolute; inset: 0; }
-        &[aria-expanded="true"] svg { transform: rotate(180deg); }
+    // Extend only the connection card's disclosure hit area to its summary row.
+    &.ha-connection .ha-disclosure::after {
+        content: "";
+        position: absolute;
+        inset: 0;
     }
+
+    .ha-disclosure[aria-expanded="true"] svg { transform: rotate(180deg); }
 
     .ha-connection-status { text-align: right; }
     .ha-connection-status .ha-state { justify-content: flex-end; }

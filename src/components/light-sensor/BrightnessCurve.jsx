@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { DEFAULT_CURVE, getBrightnessFromLux, isValidCurve } from "../../light-sensor/home-assistant/brightness";
 
 const LEFT = 48, TOP = 16, WIDTH = 482, HEIGHT = 154, BOTTOM = TOP + HEIGHT;
@@ -33,13 +33,12 @@ export function BrightnessCurve({ T, curve, lux, onSave }) {
   const graph = useRef(null);
   const [drag, setDrag] = useState(null);
   const [hover, setHover] = useState(null);
-  const [pinned, setPinned] = useState(null);
   const points = drag?.points ?? (isValidCurve(curve) ? curve : DEFAULT_CURVE);
   const max = drag?.max ?? Math.max(1, points[points.length - 1].lux);
   const { x, luxAt, ticks } = axes(max);
   const line = curveLine(points, x);
   const preview = getBrightnessFromLux(lux, points);
-  const showing = drag?.index ?? pinned ?? hover;
+  const showing = drag?.index ?? hover;
   const live = preview === null ? null : { lux, brightness: preview };
   // Leave a draggable blue rim when the live reading sits on a control point.
   const overlap = live ? points.findIndex(p =>
@@ -51,48 +50,34 @@ export function BrightnessCurve({ T, curve, lux, onSave }) {
     "--point-y": (y(point.brightness) / 204 * 100) + "%"
   });
 
-  useEffect(() => {
-    if (pinned === null) return;
-    const dismiss = event => { if (!graph.current?.contains(event.target)) setPinned(null); };
-    document.addEventListener("pointerdown", dismiss, true);
-    return () => document.removeEventListener("pointerdown", dismiss, true);
-  }, [pinned]);
-
   function inspect(index) {
     return {
-      role: "button", tabIndex: 0, "aria-pressed": pinned === index,
+      role: "button", tabIndex: 0,
       onPointerEnter: () => setHover(index), onPointerLeave: () => setHover(null),
       onFocus: () => setHover(index), onBlur: () => setHover(null),
-      onClick: e => { e.stopPropagation(); setPinned(index); },
+      // Keep a point click from also inserting a new point at that position.
+      onClick: e => e.stopPropagation(),
       onKeyDown: e => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          setPinned(index);
-        } else if (e.key === "Escape") {
-          setPinned(null);
-          setHover(null);
-        } else if (index !== "live") keyDown(e, index);
+        if (e.key === "Escape") setHover(null);
+        else if (index !== "live") keyDown(e, index);
       }
     };
   }
 
   function remove(index) {
     if (drag || points.length <= 2) return;
-    setPinned(null);
     setHover(null);
     onSave(points.filter((_, i) => i !== index));
   }
 
   function add(point) {
     if (drag || points.length >= 20 || points.some(p => p.lux === point.lux)) return;
-    setPinned(null);
     setHover(null);
     onSave([...points, point].sort(byLux));
   }
 
   function addAt(event) {
     if (event.button !== 0) return;
-    setPinned(null);
     const p = position(event, graph.current);
     if (p.x < LEFT || p.x > LEFT + WIDTH || p.y < TOP || p.y > BOTTOM) return;
     add({ lux: luxAt(p.x), brightness: Math.round((BOTTOM - p.y) * 100 / HEIGHT) });
@@ -112,7 +97,6 @@ export function BrightnessCurve({ T, curve, lux, onSave }) {
 
   function startDrag(event, index) {
     if (event.button !== 0 || drag) return;
-    setPinned(null);
     event.currentTarget.setPointerCapture(event.pointerId);
     // Keep the initial axis scale and grab offset even when moving the last point.
     setDrag({ id: event.pointerId, index, max, points, origin: points[index], start: position(event, graph.current) });
@@ -213,14 +197,6 @@ export function BrightnessCurve({ T, curve, lux, onSave }) {
       </div>
       <div className="ha-legend">
         <span className="ha-note">{T.t("SETTINGS_HA_GRAPH_HELP")}</span>
-        {preview !== null && <span className="ha-preview">{T.t("SETTINGS_HA_PREVIEW", lux.toLocaleString(), preview)}</span>}
-        <button className="ha-reset-curve" type="button" title={T.t("SETTINGS_HA_RESET")} aria-label={T.t("SETTINGS_HA_RESET")}
-          disabled={!!drag} onClick={() => { setPinned(null); setHover(null); onSave(DEFAULT_CURVE); }}>
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
-            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M2.5 2.5v4h4M2.7 6.3a5.6 5.6 0 1 1 .5 4.5" />
-          </svg>
-        </button>
       </div>
     </div>
   );

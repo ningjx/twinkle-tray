@@ -55,6 +55,8 @@ function createHomeAssistantIntegration({
       applyBrightness(id, level);
       sendToAllWindows('monitors-updated', getMonitors());
     },
+    // Follow the brightness update rate configured for the displays.
+    getWriteInterval: () => getSettings().updateInterval,
     canAdjust,
     onRelease
   });

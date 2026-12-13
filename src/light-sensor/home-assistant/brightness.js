@@ -12,6 +12,7 @@ const DEFAULT_CURVE = [
 
 const WRITE_INTERVAL = 500;
 const TRANSITION_STEP = 5;
+const MAX_STEP = 100;
 
 function inRange(value, max) {
   return Number.isFinite(value) && value >= 0 && value <= max;
@@ -49,12 +50,13 @@ function getBrightnessFromLux(lux, curve = DEFAULT_CURVE) {
 }
 
 class HomeAssistantBrightness {
-  constructor({ apply, onTargets = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout }) {
+  constructor({ apply, onTargets = () => {}, now = Date.now, setTimer = setTimeout, clearTimer = clearTimeout, getWriteInterval = () => WRITE_INTERVAL }) {
     this.apply = apply;
     this.onTargets = onTargets;
     this.now = now;
     this.setTimer = setTimer;
     this.clearTimer = clearTimer;
+    this.getWriteInterval = getWriteInterval;
     this.timer = null;
     this.monitors = {};
     this.displays = new Map();
@@ -80,6 +82,7 @@ class HomeAssistantBrightness {
     this.threshold = inRange(options.threshold, 20) ? options.threshold : 2;
     this.manualPauseMs = 60000 * (inRange(options.manualPauseMinutes, 120) ? options.manualPauseMinutes : 5);
     this.transition = options.transition !== false;
+    this.step = inRange(options.step, MAX_STEP) && options.step >= 1 ? Math.round(options.step) : TRANSITION_STEP;
     this.displaySettings = options.displays || {};
     // An explicit curve edit should take effect even within the noise threshold.
     for (const display of this.displays.values()) display.target = null;
@@ -128,13 +131,19 @@ class HomeAssistantBrightness {
     return from + (lux - from) * (elapsed / this.smoothingMs);
   }
 
+  // Gradual changes follow the display update rate set in display settings.
+  _writeInterval() {
+    const interval = this.getWriteInterval();
+    return Number.isFinite(interval) && interval >= 50 ? interval : WRITE_INTERVAL;
+  }
+
   pauseManual(id) {
     const now = this.now();
     for (const display of this.displays.values()) {
       if (id != null && display.id !== id) continue;
       display.manualAt = now;
       display.level = null; // Re-read the manual level when resuming.
-      display.nextWrite = now + WRITE_INTERVAL;
+      display.nextWrite = now + this._writeInterval();
     }
     this._update(now);
   }
@@ -173,9 +182,9 @@ class HomeAssistantBrightness {
     }
     if (display.level === display.target) return Infinity;
     const delta = display.target - (display.level ?? display.target);
-    const stepped = this.transition && Math.abs(delta) > TRANSITION_STEP;
-    display.level = stepped ? display.level + Math.sign(delta) * TRANSITION_STEP : display.target;
-    display.nextWrite = now + WRITE_INTERVAL;
+    const stepped = this.transition && Math.abs(delta) > this.step;
+    display.level = stepped ? display.level + Math.sign(delta) * this.step : display.target;
+    display.nextWrite = now + this._writeInterval();
     this.apply(display.id, display.level);
     return stepped ? display.nextWrite : Infinity;
   }
@@ -187,7 +196,7 @@ class HomeAssistantBrightness {
     let next = Infinity;
     if (this.sample && this.displays.size) {
       const lux = this._filteredLux(now);
-      if (lux !== this.sample.lux) next = Math.min(now + WRITE_INTERVAL, this.sample.time + this.smoothingMs);
+      if (lux !== this.sample.lux) next = Math.min(now + this._writeInterval(), this.sample.time + this.smoothingMs);
       for (const [key, display] of this.displays) {
         const desired = getBrightnessFromLux(lux, this.displaySettings[key].curve);
         if (desired === null) continue;
