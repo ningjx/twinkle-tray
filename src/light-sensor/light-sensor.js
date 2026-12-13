@@ -1,6 +1,7 @@
 const { YoctoLightSensor } = require('./sensors/yocto-light-sensor');
 const { FakeLightSensor } = require('./sensors/fake-light-sensor');
 const { WindowsAmbientLightSensor } = require('./sensors/windows-ambient-light-sensor');
+const { defaultHomeAssistant, publicOptions } = require('./sensors/home-assistant');
 
 const defaultSettings = {
     enabled: false,
@@ -13,7 +14,8 @@ const defaultSettings = {
         fake: {
             overriddenLux: 50
         },
-        windows: {}
+        windows: {},
+        homeAssistant: defaultHomeAssistant
     },
     monitorSettings: {}
 };
@@ -28,14 +30,15 @@ function clone(data) {
 }
 
 class LightSensor {
-    constructor() {
+    constructor(homeAssistant) {
         this.sensors = {
             yocto: new YoctoLightSensor(),
             fake: new FakeLightSensor(),
             windows: new WindowsAmbientLightSensor(),
+            homeAssistant,
         };
         this.active = null;
-        this.enabled = null;
+        this.revision = 0;
     }
 
     /**
@@ -45,12 +48,13 @@ class LightSensor {
      *
      * @typedef {Object} LightSensorSettings
      * @property {boolean} enabled - Whether the light sensor system is enabled.
-     * @property {'fake' | 'yocto' | 'windows'} active - The active sensor type (e.g., "yocto", "fake", "windows").
+     * @property {'fake' | 'yocto' | 'windows' | 'homeAssistant'} active - The active sensor type.
      * @property {Object} sensors - Configuration for available sensors.
      * @property {Object} sensors.yocto - Configuration for Yocto sensor.
      * @property {string} sensors.yocto.hubUrl - Connection URL for the Yocto hub.
      * @property {Object} sensors.fake - Configuration for the fake sensor.
      * @property {number} sensors.fake.overriddenLux - Lux value to override when using the fake sensor.
+     * @property {typeof defaultHomeAssistant} sensors.homeAssistant
      * @property {Object<string, MonitorSettings>} monitorSettings - Map of monitor IDs to their settings.
      *
      * @typedef {Object} MonitorSettings
@@ -69,17 +73,21 @@ class LightSensor {
         // Desired sensor: none when the feature is disabled, so disabling
         // actually disconnects the hardware instead of polling forever.
         const desired = newSettings.enabled ? this.sensors[newSettings.active] : null;
+        const revision = ++this.revision;
 
         // Switch sensors (or disconnect) when the active sensor changes
         if (desired !== this.active) {
             // Disconnect old sensor if it exists
             if (this.active) {
+                const previous = this.active;
+                this.active = null;
                 try {
-                    console.log(`Light Sensor: disconnecting ${this.active.name}`);
-                    await this.active.disconnect();
+                    console.log(`Light Sensor: disconnecting ${previous.name}`);
+                    await previous.disconnect();
                 } catch (e) {
-                    console.error(`Error disconnecting ${this.active.name} sensor:`, e);
+                    console.error(`Error disconnecting ${previous.name} sensor:`, e);
                 }
+                if (revision !== this.revision) return;
             }
 
             // Connect new sensor
@@ -87,11 +95,12 @@ class LightSensor {
             if (this.active) {
                 try {
                     console.log(`Light Sensor: connecting ${this.active.name}`);
-                    await this.active.connect();
+                    await this.active.connect(newSettings);
                 } catch (e) {
                     console.error(`Error connecting ${newSettings.active} sensor:`, e);
                 }
             }
+            if (revision !== this.revision || desired === this.sensors.homeAssistant) return;
         }
 
         // If active sensor exists, update its settings
@@ -119,12 +128,13 @@ class LightSensor {
 
     setMonitors(monitors) {
         for (const sensor of Object.values(this.sensors)) {
-            sensor.monitors = monitors;
+            if (sensor.setMonitors) sensor.setMonitors(monitors);
+            else sensor.monitors = monitors;
         }
     }
 
     /**
-     * @param {{ enabled?: boolean; active: 'fake' | 'yocto' | 'windows'; sensors?: { yocto: { hubUrl: string; }; fake: { overriddenLux: number; }; windows: {}; }; monitorSettings?: {}; } | undefined} settings
+     * @param {LightSensorSettings | undefined} settings
      * @param {{}} monitors
      * @param {(eventName: any, data: any) => void} sendToAllWindows
      * @param {(id: any, level: any, useCap?: boolean, sendUpdate?: boolean, vcp?: string) => boolean} updateBrightnessThrottle
@@ -149,7 +159,7 @@ class LightSensor {
     }
 
     /**
-     * @param {{ enabled?: boolean; active?: 'fake' | 'yocto' | 'windows'; sensors?: { yocto: { hubUrl: string; }; fake: { overriddenLux: number; }; windows: {}; }; monitorSettings?: {}; } | undefined} settings
+     * @param {LightSensorSettings | undefined} settings
      * @param {(newSettings?: {}, processAfter?: boolean, sendUpdate?: boolean) => void} writeSettings
      */
     _healSettings(settings, writeSettings) {
@@ -193,6 +203,11 @@ class LightSensor {
             healed = true;
             settings.sensors.windows = clone(defaultSettings.sensors.windows);
         }
+        const homeAssistant = publicOptions(settings.sensors.homeAssistant);
+        if (JSON.stringify(settings.sensors.homeAssistant) !== JSON.stringify(homeAssistant)) {
+            healed = true;
+            settings.sensors.homeAssistant = homeAssistant;
+        }
         if (settings.monitorSettings === undefined) {
             healed = true;
             settings.monitorSettings = clone(defaultSettings.monitorSettings);
@@ -202,7 +217,7 @@ class LightSensor {
             console.log('Light Sensor: healing settings')
             writeSettings({
                 lightSensor: settings
-            });
+            }, false);
         }
         return settings;
     }

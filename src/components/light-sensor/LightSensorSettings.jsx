@@ -4,6 +4,7 @@ import { getMonitorName } from "../utilts/monitor.util";
 import { YoctoSettings } from "./sensors/YoctoSettings";
 import { FakeSensorSettings } from "./sensors/FakeSettings";
 import { WindowsSettings } from "./sensors/WindowsSettings";
+import { HomeAssistantSettings } from "./sensors/HomeAssistantSettings";
 
 export function LightSensorSettings({ T, renderToggle, monitors }) {
 
@@ -81,12 +82,14 @@ export function LightSensorSettings({ T, renderToggle, monitors }) {
 
   const sensorTypeChanged = useCallback((e) => {
     const newActive = e.target.value;
-    console.log({ lightSensor: { ...lightSensorSettings, active: newActive } });
+    clearTimeout(sensorIntervalTimer.current);
     window.sendSettings({ lightSensor: { ...lightSensorSettings, active: newActive } });
   }, [lightSensorSettings]);
 
   const [sensorInterval, setSensorInterval] = useState(lightSensorSettings.sensorPollingInterval || 5);
   const sensorIntervalTimer = useRef(null);
+
+  useEffect(() => () => clearTimeout(sensorIntervalTimer.current), []);
 
   useEffect(() => {
     setSensorInterval(lightSensorSettings.sensorPollingInterval || 5);
@@ -97,9 +100,9 @@ export function LightSensorSettings({ T, renderToggle, monitors }) {
     setSensorInterval(newInterval);
     clearTimeout(sensorIntervalTimer.current);
     sensorIntervalTimer.current = setTimeout(() => {
-      window.sendSettings({ lightSensor: { ...lightSensorSettings, sensorPollingInterval: newInterval } });
+      window.sendSettings({ lightSensor: { ...window.settings.lightSensor, sensorPollingInterval: newInterval } });
     }, 1000);
-  }, [lightSensorSettings]);
+  }, []);
   return (
     <>
       <div className="pageSection">
@@ -111,12 +114,13 @@ export function LightSensorSettings({ T, renderToggle, monitors }) {
         <SettingsOption title={T.t("SETTINGS_LIGHT_SENSOR_ENABLE")} input={renderLightSensorToggle()}>
           <SettingsChild title={T.t("SETTINGS_LIGHT_SENSOR_TYPE_TITLE")} description={T.t("SETTINGS_LIGHT_SENSOR_TYPE_DESC")} input={
             <select value={activeSensor} onChange={sensorTypeChanged}>
+                <option value="homeAssistant">Home Assistant</option>
                 <option value="yocto">{T.t("SETTINGS_LIGHT_SENSOR_TYPE_YOCTO")}</option>
                 <option value="fake">{T.t("SETTINGS_LIGHT_SENSOR_TYPE_FAKE")}</option>
                 <option value="windows">{T.t("SETTINGS_LIGHT_SENSOR_TYPE_WINDOWS")}</option>
             </select>
           }></SettingsChild>
-          <SettingsChild title={T.t("SETTINGS_LIGHT_SENSOR_POLLING_TITLE")} description={T.t("SETTINGS_LIGHT_SENSOR_POLLING_DESC")} input={
+          {activeSensor !== 'homeAssistant' && <SettingsChild title={T.t("SETTINGS_LIGHT_SENSOR_POLLING_TITLE")} description={T.t("SETTINGS_LIGHT_SENSOR_POLLING_DESC")} input={
             <input 
               type="number"
               min="1"
@@ -124,10 +128,12 @@ export function LightSensorSettings({ T, renderToggle, monitors }) {
               value={sensorInterval}
               onChange={sensorIntervalChanged}
             />
-          } />
+          } />}
         </SettingsOption>
 
-        {!(lightSensorSettings.enabled) ? <></> : <>
+        {!lightSensorSettings.enabled ? null : activeSensor === 'homeAssistant' ? (
+          <HomeAssistantSettings T={T} lightSensorSettings={lightSensorSettings} monitors={monitors} />
+        ) : <>
         
           {activeSensor === 'yocto' && <YoctoSettings T={T} lightSensorSettings={lightSensorSettings} />}
           {activeSensor === 'fake' && <FakeSensorSettings T={T} lightSensorSettings={lightSensorSettings} />}

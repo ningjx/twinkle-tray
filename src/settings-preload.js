@@ -38,8 +38,14 @@ function updateBrightness(index, level) {
 
 let sendSettingsThrottle = false
 let sendSettingsObj = {}
-function sendSettings(newSettings = {}) {
+function sendSettings(newSettings = {}, options) {
     sendSettingsObj = Object.assign(sendSettingsObj, newSettings)
+    // Completed gestures must reach the main process even if this window closes.
+    if (options?.flush) {
+        clearTimeout(sendSettingsThrottle)
+        sendSettingsThrottle = false
+        return actuallySendSettings()
+    }
     if (!sendSettingsThrottle) {
         actuallySendSettings()
         sendSettingsThrottle = setTimeout(() => {

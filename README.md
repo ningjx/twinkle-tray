@@ -13,6 +13,7 @@ Twinkle Tray enables brightness control on external displays in Windows 10 & 11.
 - Adds brightness sliders to the system tray, similar to the built-in Windows volume flyout.
 - Seamlessly blends in with Windows 10 and Windows 11. Uses your Personalization settings to match your taskbar.
 - Can automatically change monitor brightness depending on the time of day or when idle.
+- Follow a Home Assistant illuminance sensor with a separate brightness curve for each display.
 - Bind hotkeys to adjust the brightness of specific or all displays.
 - Normalize backlight across different monitors.
 - Control DDC/CI features such as contrast.
@@ -78,6 +79,17 @@ scoop update twinkle-tray
 - Click the icon to bring up the Adjust Brightness flyout. 
 - Click away to hide the flyout.
 - Right-click the system tray icon to quit.
+
+### Home Assistant
+
+1. In **Settings → Light Sensor**, enable automatic adjustment and select **Home Assistant**.
+2. Enter your instance URL (for example, `https://ha.example.org`), a sensor entity ID such as `sensor.desk_illuminance`, and a [long-lived access token](https://developers.home-assistant.io/docs/auth_api/#long-lived-access-token). Choose **Test and save**. The entity must report a non-negative number in lx or lux.
+3. The connection form collapses after a successful test. Click the Home Assistant header to edit the connection again.
+4. Enable the displays you want to control. Click a blue point to see its values or the green point to follow the live reading and its mapped brightness. Drag a blue point to adjust it, click the graph to add a point, or right-click a blue point to delete it. Changes save automatically. Use the reset icon beside the graph instructions to restore that display's default curve. The graph uses a logarithmic light scale. Brightness varies linearly between points and holds at the endpoints outside the range.
+
+The app subscribes to that entity over the [Home Assistant WebSocket API](https://developers.home-assistant.io/docs/api/websocket/) and reconnects after network or sleep interruptions. Invalid readings stop adjustments until valid data returns. The token is encrypted separately from settings and bound to the server endpoint. Prefer HTTPS or WSS because HTTP and WS send the token in plaintext. Removing the saved token clears the local copy. Revoke it in Home Assistant to invalidate it.
+
+Selected displays skip scheduled brightness changes while Home Assistant is enabled with a saved token, including during outages. Idle dimming and active app brightness profiles take priority. Manual brightness changes pause automatic adjustment on the affected displays for five minutes by default. Choose **Resume auto** to end the pause early for one display. Set the pause, smoothing time or minimum brightness change to zero to disable that option.
 
 ## Compatibility
 Twinkle Tray uses DDC/CI and WMI to communicate with your monitors. Most monitors offer DDC/CI compatibility, but it may be off by default. Make sure you have the appropriate option(s) enabled on your monitor so that it can work with Twinkle Tray. Refer to your monitor's user manual for more information.

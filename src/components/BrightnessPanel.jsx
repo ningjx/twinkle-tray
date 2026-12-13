@@ -89,7 +89,7 @@ const BrightnessPanel = memo(function BrightnessPanel() {
       setLevelsChanged(true)
       if (state.updateInterval === 999) syncBrightness()
     }
-    window.pauseMonitorUpdates()
+    window.pauseMonitorUpdates(state.linkedLevelsActive ? null : sliderMonitor?.id)
   }
 
   // Update monitor info

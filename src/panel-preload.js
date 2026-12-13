@@ -137,8 +137,8 @@ function sendHeight(height) {
     ipc.send('panel-height', height)
 }
 
-function pauseMonitorUpdates() {
-    ipc.send('pause-updates')
+function pauseMonitorUpdates(id) {
+    ipc.send('pause-updates', id)
 }
 
 function panelAnimationDone() {

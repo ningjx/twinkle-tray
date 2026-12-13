@@ -106,7 +106,40 @@ const SunCalc = require('suncalc')
 
 // Light Sensor
 const { LightSensor, defaultLightSensorSettings } = require('./light-sensor/light-sensor');
-const lightSensor = new LightSensor();
+const { HomeAssistantSensor, HomeAssistantCredentials, publicOptions } = require('./light-sensor/sensors/home-assistant')
+const homeAssistant = new HomeAssistantSensor({
+  credentials: new HomeAssistantCredentials(
+    path.join(configFilesDir, isDev ? 'home-assistant-dev.bin' : 'home-assistant.bin'),
+    require('electron').safeStorage
+  ),
+  notify: status => {
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('ha-status', status)
+  },
+  apply: (id, level) => {
+    // HA owns its per-display write timer. Don't enqueue a second delayed
+    // write that could outlive a manual override, or cancel another screen's fade.
+    updateBrightness(id, level, true, 'brightness', false)
+    sendToAllWindows('monitors-updated', monitors)
+  },
+  canAdjust: monitor => !settings.hideDisplays?.[monitor.key] && (monitor.type !== 'none' || usesGammaSlider(monitor))
+})
+const lightSensor = new LightSensor(homeAssistant)
+let lightSensorsStarted = false
+
+function startLightSensors() {
+  if (lightSensorsStarted) return
+  lightSensorsStarted = true
+  syncHomeAssistantPolicy()
+  lightSensor.start(settings.lightSensor, monitors, sendToAllWindows, updateBrightnessThrottle, writeSettings)
+}
+
+function syncHomeAssistantPolicy() {
+  homeAssistant.setBlocked(Boolean(
+    isAppQuitting || !monitorsThreadReady || isWindowsUserIdle || userIdleDimmed ||
+    recentlyWokeUp || resumeRecoveryInProgress || displaysMayBeIdleBlocks.length ||
+    (screenLocked && settings.disableOnLockScreen) || currentProfile?.setBrightness
+  ))
+}
 
 app.allowRendererProcessReuse = true
 
@@ -308,6 +341,7 @@ let ddcSafetyRetryPromise = false
 
 app.on('before-quit', () => {
   isAppQuitting = true
+  homeAssistant.disconnect()
   if (monitorInventoryRecoveryTimer) {
     clearTimeout(monitorInventoryRecoveryTimer)
     monitorInventoryRecoveryTimer = false
@@ -369,6 +403,7 @@ async function retryDDCCIValidation(newSettings = { preferredDDCCIMethod: "auto"
 function startMonitorThread({ allowWhileWindowsIdle = false } = {}) {
   if((monitorsThreadReal?.connected && monitorsThreadReal?.exitCode === null) || monitorsThreadStarting || (isWindowsUserIdle && !allowWhileWindowsIdle)) return false;
   monitorsThreadReady = false
+  syncHomeAssistantPolicy()
   monitorsThreadStarting = true
   monitorThreadStartDeferred = false
   console.log("Starting monitor thread")
@@ -527,6 +562,7 @@ function monitorThreadHasExited(thread) {
 function stopMonitorThread() {
   console.log("Killing monitor thread")
   monitorsThreadReady = false
+  syncHomeAssistantPolicy()
   monitorsThreadStarting = false
   activeRefresh = false
   setIsRefreshing(false)
@@ -1455,8 +1491,11 @@ function processSettings(newSettings = {}, sendUpdate = true) {
       checkForUpdates()
     }
     if (newSettings.lightSensor) {
-      lightSensor.changeSettings(newSettings.lightSensor);
+      if (lightSensorsStarted) lightSensor.changeSettings(newSettings.lightSensor)
+      else startLightSensors()
     }
+    if (newSettings.hideDisplays) homeAssistant.setMonitors(monitors)
+    if (newSettings.disableOnLockScreen !== undefined) syncHomeAssistantPolicy()
 
     if (settings.analytics) {
       pingAnalytics()
@@ -1685,10 +1724,12 @@ const displaysMayBeIdleBlocks = []
 function blockBadDisplays(tag = "") {
   const blockUUID = uuid()
   displaysMayBeIdleBlocks.push(blockUUID)
+  syncHomeAssistantPolicy()
   const release = () => {
     const found = displaysMayBeIdleBlocks.indexOf(blockUUID)
     if(found >= 0) {
       displaysMayBeIdleBlocks.splice(found, 1)
+      syncHomeAssistantPolicy()
       console.log(`\x1b[36mReleased block: ${blockUUID} ${tag} [${displaysMayBeIdleBlocks.length} left]\x1b[0m`)
       return true
     }
@@ -1998,6 +2039,7 @@ async function doHotkey(hotkey, options = {}) {
             for (const hotkeyMonitor of hotkeyMonitors) {
               const { monitor, value } = hotkeyMonitor
               if (action.target === "brightness") {
+                homeAssistant.pauseManual(monitor.id)
                 const normalizedAdjust = minMax(value)
                 monitors[monitor.key].brightness = normalizedAdjust
                 sendToAllWindows('monitors-updated', monitors);
@@ -2011,6 +2053,7 @@ async function doHotkey(hotkey, options = {}) {
                 }
                 showOverlay = true
               } else if(action.target === "sdr") {
+                if (settings.sdrAsMainSliderDisplays?.[monitor.key]) homeAssistant.pauseManual(monitor.id)
                 updateBrightnessThrottle(monitor.id, parseInt(value), false, true, "sdr")
               } else {
                 let vcpCode = action.target
@@ -2397,12 +2440,43 @@ function sendToAllWindows(eventName, data) {
 }
 
 ipcMain.on('send-settings', (event, data) => {
+  const sensors = data.newSettings?.lightSensor?.sensors
+  if (sensors) sensors.homeAssistant = publicOptions(sensors.homeAssistant, settings.lightSensor?.sensors?.homeAssistant || {})
   console.log("Recieved new settings", data.newSettings)
   if (data.newSettings?.preferredDDCCIMethod === "accurate" && getDDCSafetyStatus()) {
     retryDDCCIValidation(data.newSettings)
     return
   }
   writeSettings(data.newSettings, true, data.sendUpdate)
+})
+
+// Never log the dedicated credential payload or echo it back to a window.
+function fromSettings(event) {
+  return settingsWindow && event.sender === settingsWindow.webContents && event.senderFrame === event.sender.mainFrame
+}
+
+ipcMain.handle('ha-status', event => fromSettings(event) ? homeAssistant.status : null)
+ipcMain.handle('ha-resume-display', (event, key) => {
+  if (!fromSettings(event)) return null
+  return homeAssistant.resumeDisplay(key)
+})
+ipcMain.handle('ha-forget', event => {
+  if (!fromSettings(event)) return null
+  return homeAssistant.forget()
+})
+ipcMain.handle('ha-connect', (event, input) => {
+  if (!fromSettings(event)) return null
+  return homeAssistant.testAndSave(input, connection => {
+    const { sensors } = settings.lightSensor
+    const updated = {
+      ...settings.lightSensor,
+      sensors: { ...sensors, homeAssistant: publicOptions(sensors.homeAssistant, connection) }
+    }
+    // The tested socket has already been adopted. Don't reconnect a second time.
+    writeSettings({ lightSensor: updated }, false)
+    sendToAllWindows('settings-updated', settings)
+    return updated
+  })
 })
 
 ipcMain.on('request-ddc-safety-status', event => {
@@ -2419,11 +2493,12 @@ ipcMain.on('request-settings', (event) => {
 })
 
 ipcMain.on('reset-settings', () => {
+  try { homeAssistant.forget() } catch { console.warn('Could not remove saved Home Assistant credentials') }
   settings = Object.assign({}, defaultSettings)
   console.log("Resetting settings")
   lastKnownDisplays = {}
   fs.writeFileSync(knownDisplaysPath, JSON.stringify(lastKnownDisplays))
-  writeSettings({ userClosedIntro: true })
+  writeSettings({ userClosedIntro: true, lightSensor: settings.lightSensor })
 })
 
 ipcMain.on('open-settings-file', () => {
@@ -2967,6 +3042,7 @@ function commitRefreshedMonitors(newMonitors, oldMonitors = {}, readStartedAt = 
   monitors = newMonitors
   lastCompletedRefresh = Date.now()
   lightSensor.setMonitors(monitors)
+  syncHomeAssistantPolicy()
   flushDeferredFeatureUpdates()
 
   if (JSON.stringify(newMonitors) !== JSON.stringify(oldMonitors)) {
@@ -3524,6 +3600,7 @@ function updateBrightness(index, newLevel, useCap = true, vcpValue = "brightness
 
 function updateAllBrightness(brightness, mode = "offset") {
 
+  homeAssistant.pauseManual()
   let linkedLevelVal
 
   // Update internal brightness values
@@ -3595,7 +3672,7 @@ function normalizeBrightness(brightness, normalize = false, min = 0, max = 100, 
 }
 
 let currentTransition = null
-function transitionBrightness(level, eventMonitors = [], stepSpeed = 1) {
+function transitionBrightness(level, eventMonitors = [], stepSpeed = 1, scheduled = false) {
   if (currentTransition !== null) clearInterval(currentTransition);
 
   // Slow down transition
@@ -3617,9 +3694,17 @@ function transitionBrightness(level, eventMonitors = [], stepSpeed = 1) {
   const step = (stepSpeed * stepSpeedMult)
 
   currentTransition = setInterval(() => {
-    if (recentlyWokeUp || isWindowsUserIdle) clearInterval(currentTransition);
+    if (recentlyWokeUp || isWindowsUserIdle) {
+      clearInterval(currentTransition)
+      currentTransition = null
+      return
+    }
     let numDone = 0
     for (let key in monitors) {
+      if (scheduled && homeAssistant.controls(key)) {
+        numDone++
+        continue
+      }
       const monitor = monitors[key]
 
       let normalized = level * 1
@@ -3645,16 +3730,17 @@ function transitionBrightness(level, eventMonitors = [], stepSpeed = 1) {
         updateBrightness(monitor.id, (monitor.brightness < normalized ? monitor.brightness + step : monitor.brightness - step), undefined, undefined, false)
       }
       sendToAllWindows('monitors-updated', monitors)
-      if (numDone === Object.keys(monitors).length) {
-        clearInterval(currentTransition);
-        currentTransition = null
-      }
+    }
+    if (numDone === Object.keys(monitors).length) {
+      clearInterval(currentTransition);
+      currentTransition = null
     }
   }, settings.updateInterval * transitionIntervalMult)
 }
 
 function transitionlessBrightness(level, eventMonitors = []) {
   for (let key in monitors) {
+    if (homeAssistant.controls(key)) continue
     const monitor = monitors[key]
     let normalized = level
     if (settings.adjustmentTimeIndividualDisplays) {
@@ -3669,6 +3755,7 @@ function transitionlessBrightness(level, eventMonitors = []) {
 function applyAnimatedBrightness(level, eventMonitors = [], readableMonitorIds = false) {
   let didUpdate = false
   for (let key in monitors) {
+    if (homeAssistant.controls(key)) continue
     const monitor = monitors[key]
     if (readableMonitorIds && !readableMonitorIds.has(monitor.id)) continue
     let normalized = level
@@ -3783,6 +3870,7 @@ ipcMain.on('request-colors', () => {
 
 ipcMain.on('update-brightness', function (event, data) {
   setRecentlyInteracted(true)
+  homeAssistant.pauseManual(data.index)
   updateBrightness(data.index, data.level)
 
   // If overlay is visible, keep it open
@@ -3827,7 +3915,10 @@ function getSenderLogTag(sender) {
 
 ipcMain.on('log', (e, msg) => logger.logAs(getSenderLogTag(e.sender), msg))
 
-ipcMain.on('pause-updates', pauseMonitorUpdates)
+ipcMain.on('pause-updates', (event, id) => {
+  pauseMonitorUpdates()
+  if (id !== undefined) homeAssistant.pauseManual(id)
+})
 
 ipcMain.on('open-url', (event, url) => {
   if (url === "ms-store") {
@@ -3895,6 +3986,8 @@ ipcMain.on('set-vcp', (e, values) => {
 })
 ipcMain.on('set-sdr-brightness', (e, values) => {
   setRecentlyInteracted(true)
+  const display = Object.values(monitors).find(m => m.id === values.monitor)
+  if (display && settings.sdrAsMainSliderDisplays?.[display.key]) homeAssistant.pauseManual(display.id)
   updateBrightnessThrottle(values.monitor, values.value, false, true, "sdr")
 })
 ipcMain.on('set-gamma-brightness', (e, values) => {
@@ -4096,6 +4189,7 @@ function createPanel(toggleOnLoad = false, startLocked = false, showOnLoad = tru
           //if(!isUserIdle) startIdleCheckShort();
         }
         isWindowsUserIdle = true
+        syncHomeAssistantPolicy()
       } else if(setting.data === 0) {
         // Active
         if(isWindowsUserIdle) {
@@ -4103,6 +4197,7 @@ function createPanel(toggleOnLoad = false, startLocked = false, showOnLoad = tru
           console.log("Displays have woken up.")
           if(monitorThreadStartDeferred) startMonitorThread();
           recentlyWokeUp = true
+          syncHomeAssistantPolicy()
           handleMetricsChange("GUID_SESSION_USER_PRESENCE")
           if(!resumeRecoveryInProgress) clearRecentlyWokeUpLater()
         }
@@ -4119,6 +4214,7 @@ function createPanel(toggleOnLoad = false, startLocked = false, showOnLoad = tru
           const monitor = monitors[hwid2]
           // The slider drives the ramp on these, so the backlight isn't its value
           if(monitor.type === "wmi" && !usesGammaSlider(monitor)) {
+            if (Math.round(monitor.brightnessRaw) !== setting.data) homeAssistant.pauseManual(monitor.id)
             const normalized = normalizeBrightness(setting.data, true, monitor.min, monitor.max, monitor.calibration)
             monitor.brightness = normalized
             monitor.brightnessRaw = setting.data
@@ -4405,6 +4501,7 @@ function startFocusTracking() {
       applyProfile(preProfileBrightness, false)
     }
     currentProfile = profile
+    syncHomeAssistantPolicy()
   })
 
   console.log(`Starting focus tracking... (#${focusTrackingID})`)
@@ -4415,6 +4512,8 @@ function stopFocusTracking() {
     console.log("Stopping focus tracking...")
     ActiveWindow.unsubscribe(focusTrackingID)
     focusTrackingID = 0
+    currentProfile = null
+    syncHomeAssistantPolicy()
   }
 }
 
@@ -4715,6 +4814,8 @@ app.on("ready", async () => {
     await refreshMonitors(true, true, false, hasEnabledLinkedFeatures())
 
     if (settings.brightnessAtStartup) setKnownBrightness();
+    // Claim the configured displays before the first time-of-day adjustment.
+    if (settings.lightSensor?.enabled && settings.lightSensor.active === 'homeAssistant') startLightSensors()
     if (settings.checkTimeAtStartup) {
       lastTimeEvent = false;
       setTimeout(() => handleBackgroundUpdate(true), 3500)
@@ -4849,7 +4950,10 @@ function getProfilesMenuItem() {
       const profiles = []
       for(const profile of settings.profiles) {
         if(profile.showInMenu && profile.setBrightness) {
-          profiles.push({ label: profile.name, type: 'normal', click: (e) => applyProfileBrightness(profile) })
+          profiles.push({ label: profile.name, type: 'normal', click: () => {
+            homeAssistant.pauseManual()
+            applyProfileBrightness(profile)
+          } })
         }
       }
       if(profiles.length) {
@@ -5460,7 +5564,7 @@ function addEventListeners() {
   // Disable mouse events at startup
   pauseMouseEvents(true)
 
-  lightSensor.start(settings.lightSensor, monitors, sendToAllWindows, updateBrightnessThrottle, writeSettings);
+  startLightSensors()
 }
 
 let handleAccentChangeTimeout = false
@@ -5541,6 +5645,7 @@ function handleMonitorChange(t, e, d) {
 // Monitor system power/lock state to avoid accidentally tripping the WMI
 // auto-disabler and to coalesce the events Windows emits during resume.
 let recentlyWokeUp = false
+let screenLocked = false
 let recentlyWokeUpTimeout = false
 let resumeRecoveryInProgress = false
 let resumeRecoveryHandled = false
@@ -5548,6 +5653,7 @@ function clearRecentlyWokeUpLater() {
   if(recentlyWokeUpTimeout) clearTimeout(recentlyWokeUpTimeout);
   recentlyWokeUpTimeout = setTimeout(() => {
     recentlyWokeUp = false
+    syncHomeAssistantPolicy()
     resumeRecoveryHandled = false
     recentlyWokeUpTimeout = false
   }, 15000)
@@ -5676,6 +5782,8 @@ function handleMetricsChange(type) {
 powerMonitor.on("suspend", () => {
   console.log("Event: suspend")
   recentlyWokeUp = true
+  syncHomeAssistantPolicy()
+  homeAssistant.suspend()
   resumeRecoveryHandled = false
   if(recentlyWokeUpTimeout) {
     clearTimeout(recentlyWokeUpTimeout)
@@ -5684,13 +5792,17 @@ powerMonitor.on("suspend", () => {
 })
 powerMonitor.on("lock-screen", () => {
   console.log("Event: lock-screen");
+  screenLocked = true
   if (settings.disableOnLockScreen) {
     recentlyWokeUp = true
+    syncHomeAssistantPolicy()
     resumeRecoveryHandled = false
   }
 })
 powerMonitor.on("unlock-screen", () => {
   console.log("Event: unlock-screen");
+  screenLocked = false
+  syncHomeAssistantPolicy()
   if (recentlyWokeUp) {
     if(resumeRecoveryInProgress) {
       console.log("Resume recovery is already handling unlock-screen.")
@@ -6024,7 +6136,7 @@ function applyCurrentAdjustmentEvent(force = false, instant = true) {
           } else if (instant || settings.adjustmentTimeSpeed === "instant") {
             transitionlessBrightness(foundEvent.brightness, (foundEvent.monitors ? foundEvent.monitors : {}))
           } else {
-            transitionBrightness(foundEvent.brightness, (foundEvent.monitors ? foundEvent.monitors : {}))
+            transitionBrightness(foundEvent.brightness, (foundEvent.monitors ? foundEvent.monitors : {}), 1, true)
           }
         }
 
@@ -6251,6 +6363,7 @@ function handleCommandLine(event, argv, directory, additionalData) {
         } else {
           const newBrightness = minMax(type === "set" ? brightness : display.brightness + brightness)
           console.log(`Setting brightness via command line: Display #${display.num} (${display.name}) @ ${newBrightness}%`);
+          homeAssistant.pauseManual(display.id)
           updateBrightnessThrottle(display.id, newBrightness, true)
         }
 
@@ -6475,6 +6588,7 @@ const handleClientMessage = async (message, remote) => {
 
       if (data.vcp === "brightness") {
         const newBrightness = minMax(data.mode !== "offset" ? value : monitor.brightness + value)
+        homeAssistant.pauseManual(monitor.id)
         updateBrightnessThrottle(monitor.id, newBrightness, true)
       } else {
         monitorsThread.send({
