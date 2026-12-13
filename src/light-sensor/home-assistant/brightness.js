@@ -38,7 +38,10 @@ function getBrightnessFromLux(lux, curve = DEFAULT_CURVE) {
     const left = curve[i - 1];
     const right = curve[i];
     if (lux <= right.lux) {
-      const fraction = (lux - left.lux) / (right.lux - left.lux);
+      // Interpolate in the same log space the curve is drawn in, so the
+      // displayed line matches the brightness actually applied.
+      const fraction = (Math.log1p(lux) - Math.log1p(left.lux)) /
+        (Math.log1p(right.lux) - Math.log1p(left.lux));
       return Math.round(left.brightness + (right.brightness - left.brightness) * fraction);
     }
   }
@@ -58,7 +61,7 @@ class HomeAssistantBrightness {
     this.lastTargets = '{}';
     this.blocked = false;
     this.sample = null;
-    this.monitorSettings = null;
+    this.displaySettings = null;
   }
 
   configure(settings) {
@@ -77,7 +80,7 @@ class HomeAssistantBrightness {
     this.threshold = inRange(options.threshold, 20) ? options.threshold : 2;
     this.manualPauseMs = 60000 * (inRange(options.manualPauseMinutes, 120) ? options.manualPauseMinutes : 5);
     this.transition = options.transition !== false;
-    this.monitorSettings = settings.monitorSettings || {};
+    this.displaySettings = options.displays || {};
     // An explicit curve edit should take effect even within the noise threshold.
     for (const display of this.displays.values()) display.target = null;
     this.setMonitors(this.monitors);
@@ -85,10 +88,10 @@ class HomeAssistantBrightness {
 
   setMonitors(monitors) {
     this.monitors = monitors || {};
-    if (!this.monitorSettings) return;
+    if (!this.displaySettings) return;
     const next = new Map();
     for (const [key, monitor] of Object.entries(this.monitors)) {
-      const config = this.monitorSettings[key];
+      const config = this.displaySettings[key];
       if (!monitor?.id || config?.enabled !== true) continue;
       let display = this.displays.get(key);
       if (!display || display.id !== monitor.id) {
@@ -101,7 +104,7 @@ class HomeAssistantBrightness {
   }
 
   setLux(lux) {
-    if (!this.monitorSettings) return;
+    if (!this.displaySettings) return;
     const now = this.now();
     if (!isValidLux(lux)) {
       // An unavailable sensor must stop even an in-progress transition.
@@ -153,7 +156,7 @@ class HomeAssistantBrightness {
   }
 
   stop() {
-    this.monitorSettings = null;
+    this.displaySettings = null;
     this.sample = null;
     this.blocked = false;
     this.displays.clear();
@@ -186,7 +189,7 @@ class HomeAssistantBrightness {
       const lux = this._filteredLux(now);
       if (lux !== this.sample.lux) next = Math.min(now + WRITE_INTERVAL, this.sample.time + this.smoothingMs);
       for (const [key, display] of this.displays) {
-        const desired = getBrightnessFromLux(lux, this.monitorSettings[key].curve);
+        const desired = getBrightnessFromLux(lux, this.displaySettings[key].curve);
         if (desired === null) continue;
         // Apply hysteresis after each display's curve. Two displays can
         // legitimately react differently to the very same change in lux.

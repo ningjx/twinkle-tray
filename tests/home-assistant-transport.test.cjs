@@ -2,7 +2,7 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const {
     HomeAssistantTransport, getWebSocketUrl, validateConfig
-} = require('../src/light-sensor/sensors/home-assistant-transport')
+} = require('../src/light-sensor/home-assistant/transport')
 
 const entityId = 'sensor.desk_illuminance'
 const settings = { url: 'http://ha.test:8123/', entityId, token: 'dummy-token' }

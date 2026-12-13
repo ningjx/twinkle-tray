@@ -1,4 +1,4 @@
-const { isValidLux } = require('../home-assistant-brightness');
+const { isValidLux } = require('./brightness');
 
 // The endpoint is also the key used to bind saved credentials to one HA instance.
 function getWebSocketUrl(url) {

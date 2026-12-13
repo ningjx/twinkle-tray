@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { DEFAULT_CURVE, getBrightnessFromLux, isValidCurve } from "../../light-sensor/home-assistant-brightness";
+import { DEFAULT_CURVE, getBrightnessFromLux, isValidCurve } from "../../light-sensor/home-assistant/brightness";
 
 const LEFT = 48, TOP = 16, WIDTH = 482, HEIGHT = 154, BOTTOM = TOP + HEIGHT;
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -9,7 +9,8 @@ const position = (event, svg) =>
   new DOMPoint(event.clientX, event.clientY).matrixTransform(svg.getScreenCTM().inverse());
 
 function axes(max) {
-  // Only the axis is logarithmic. The controller interpolates in actual lux.
+  // The axis and the controller both interpolate in log-lux space, so the
+  // line between two points is straight in this plot.
   const scale = WIDTH / Math.log1p(max);
   const x = lux => LEFT + Math.log1p(Math.min(max, lux)) * scale;
   const luxAt = px => clamp(Math.round(Math.expm1((px - LEFT) / scale)), 0, 1000000);
@@ -22,14 +23,7 @@ function axes(max) {
 
 function curveLine(points, x) {
   const line = [[LEFT, y(points[0].brightness)]];
-  for (let i = 0; i < points.length; i++) {
-    const from = points[i - 1] || points[i], to = points[i];
-    const steps = Math.max(1, Math.ceil((x(to.lux) - x(from.lux)) / 5));
-    for (let j = 1; j <= steps; j++) {
-      const level = from.brightness + (to.brightness - from.brightness) * j / steps;
-      line.push([x(from.lux + (to.lux - from.lux) * j / steps), y(level)]);
-    }
-  }
+  for (const point of points) line.push([x(point.lux), y(point.brightness)]);
   line.push([LEFT + WIDTH, y(points[points.length - 1].brightness)]);
   return line.join(" ");
 }

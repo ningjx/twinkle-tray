@@ -2,14 +2,14 @@ const test = require('node:test')
 const assert = require('node:assert/strict')
 const {
     HomeAssistantBrightness, DEFAULT_CURVE, getBrightnessFromLux, isValidCurve
-} = require('../src/light-sensor/home-assistant-brightness')
+} = require('../src/light-sensor/home-assistant/brightness')
 
 const linear = [{ lux: 0, brightness: 0 }, { lux: 100, brightness: 100 }]
 const second = [{ lux: 250, brightness: 10 }, { lux: 350, brightness: 90 }]
 
 // A deterministic clock with at most one pending tick. Deliberately do not
 // reflect commanded brightness in the monitor to exercise delayed readback.
-function setup(options = {}, monitorSettings = { A: { enabled: true, curve: linear } }) {
+function setup(options = {}, displaySettings = { A: { enabled: true, curve: linear } }) {
     let time = 1000
     let timer = null
     const writes = []
@@ -17,8 +17,7 @@ function setup(options = {}, monitorSettings = { A: { enabled: true, curve: line
     const settings = {
         enabled: true,
         active: 'homeAssistant',
-        sensors: { homeAssistant: { smoothingSeconds: 0, transition: false, ...options } },
-        monitorSettings
+        sensors: { homeAssistant: { smoothingSeconds: 0, transition: false, displays: displaySettings, ...options } }
     }
     const monitors = {
         A: { key: 'A', id: 'one', brightness: 20 },
@@ -53,13 +52,16 @@ function setup(options = {}, monitorSettings = { A: { enabled: true, curve: line
     return { controller, settings, monitors, tick, writes, reports, idle: () => timer === null }
 }
 
-test('interpolate arbitrary lux points, clamp at endpoints and round the output only', () => {
+test('interpolate in log-lux between arbitrary points, clamp at endpoints and round the output only', () => {
     assert.equal(getBrightnessFromLux(60), 35)
     for (const point of DEFAULT_CURVE) assert.equal(getBrightnessFromLux(point.lux), point.brightness)
     assert.equal(getBrightnessFromLux(0, second), 10)
-    assert.equal(getBrightnessFromLux(300, second), 50)
+    assert.equal(getBrightnessFromLux(300, second), 53)
     assert.equal(getBrightnessFromLux(1000000, second), 90)
     assert.equal(getBrightnessFromLux(1.25, [{ lux: 1, brightness: 0.5 }, { lux: 1.5, brightness: 2.5 }]), 2)
+    // Interpolated in log space, not in lux: the displayed curve is straight.
+    assert.equal(getBrightnessFromLux(10, linear), 52)
+    assert.equal(getBrightnessFromLux(1, linear), 15)
 })
 
 test('invalid readings and malformed curves cannot produce hardware writes', () => {
@@ -90,8 +92,8 @@ test('deduplicate after each curve, including changes above the legacy 250 lx ma
     controller.setLux(300)
     assert.equal(reports.length, 1)
     controller.setLux(310)
-    assert.deepEqual(writes, [[1000, 'one', 100], [1000, 'two', 50], [1500, 'two', 58]])
-    assert.deepEqual(reports.at(-1), { A: { brightness: 100, pausedUntil: 0 }, B: { brightness: 58, pausedUntil: 0 } })
+    assert.deepEqual(writes, [[1000, 'one', 100], [1000, 'two', 53], [1500, 'two', 61]])
+    assert.deepEqual(reports.at(-1), { A: { brightness: 100, pausedUntil: 0 }, B: { brightness: 61, pausedUntil: 0 } })
 })
 
 test('coalesce a burst to the most recent value and cancel obsolete writes', () => {
@@ -101,11 +103,13 @@ test('coalesce a burst to the most recent value and cancel obsolete writes', () 
         tick(30)
         controller.setLux(value)
     }
-    assert.deepEqual(writes, [[1000, 'one', 30]])
+    assert.deepEqual(writes, [[1000, 'one', 74]])
     tick(20)
-    assert.deepEqual(writes.at(-1), [1500, 'one', 46])
+    assert.deepEqual(writes.at(-1), [1500, 'one', 82])
     controller.setLux(90)
     controller.setLux(46)
+    tick(500)
+    assert.deepEqual(writes.at(-1), [2000, 'one', 83])
     assert.ok(idle())
 })
 
@@ -116,12 +120,13 @@ test('smoothing rejects brief noise and converges without requiring additional H
     tick(100)
     controller.setLux(20)
     tick(2100)
-    assert.deepEqual(writes, [])
+    // Only the initial settle writes; the filtered value never deviates enough to move past it.
+    assert.deepEqual(writes, [[1000, 'one', 66]])
     controller.setLux(60)
     tick(500)
     controller.setLux(60)
     tick(1500)
-    assert.deepEqual(writes, [[3700, 'one', 30], [4200, 'one', 40], [4700, 'one', 50], [5200, 'one', 60]])
+    assert.deepEqual(writes.slice(1), [[3700, 'one', 74], [4200, 'one', 80], [4700, 'one', 85], [5200, 'one', 89]])
     assert.ok(idle())
 })
 
@@ -133,7 +138,7 @@ test('changing the smoothing duration never replays an old change', () => {
     settings.sensors.homeAssistant.smoothingSeconds = 10
     controller.configure(settings)
     assert.ok(idle())
-    assert.deepEqual(writes, [[1000, 'one', 90]])
+    assert.deepEqual(writes, [[1000, 'one', 66], [1500, 'one', 98]])
 })
 
 test('manual override affects one screen, renews on interaction and resumes from its new level', () => {
@@ -148,11 +153,13 @@ test('manual override affects one screen, renews on interaction and resumes from
     controller.setLux(50)
     tick(59999)
     assert.deepEqual(writes.filter(w => w[1] === 'one'), [[1000, 'one', 25]])
-    assert.deepEqual(writes.at(-1), [2500, 'two', 50])
-    assert.deepEqual(reports.at(-1).A, { brightness: 50, pausedUntil: 62000 })
+    assert.deepEqual(writes.at(-1), [6000, 'two', 85])
+    assert.deepEqual(reports.at(-1).A, { brightness: 85, pausedUntil: 62000 })
     tick(501)
-    assert.deepEqual(writes.slice(-2), [[62000, 'one', 55], [62500, 'one', 50]])
+    assert.deepEqual(writes.slice(-2), [[62000, 'one', 65], [62500, 'one', 70]])
     assert.equal(reports.at(-1).A.pausedUntil, 0)
+    tick(2000)
+    assert.deepEqual(writes.at(-1), [64000, 'one', 85])
     assert.ok(idle())
 })
 
@@ -165,11 +172,11 @@ test('manual hold survives unavailable data and can be disabled without a new lu
     assert.ok(idle())
     tick(1000)
     controller.setLux(55)
-    assert.deepEqual(writes, [])
+    assert.deepEqual(writes, [[1000, 'one', 66]])
     assert.equal(reports.at(-1).A.pausedUntil, 301000)
     settings.sensors.homeAssistant.manualPauseMinutes = 0
     controller.configure(settings)
-    assert.deepEqual(writes, [[2000, 'one', 55]])
+    assert.deepEqual(writes, [[1000, 'one', 66], [2000, 'one', 87]])
     assert.ok(idle())
 })
 
@@ -188,11 +195,11 @@ test('resume one display by key without waiting for another sample or bypassing 
     tick(499)
     assert.deepEqual(writes, [])
     tick(1)
-    assert.deepEqual(writes, [[1500, 'one', 45]])
+    assert.deepEqual(writes, [[1500, 'one', 83]])
     tick(500)
     controller.resumeDisplay('A')
     controller.resumeDisplay('B')
-    assert.deepEqual(writes, [[1500, 'one', 45], [2000, 'two', 45]])
+    assert.deepEqual(writes, [[1500, 'one', 83], [2000, 'two', 83]])
     assert.ok(idle())
 })
 
@@ -215,7 +222,9 @@ test('resume keeps global holds and waits for a valid reading before fading from
     assert.deepEqual(writes, [])
     controller.setLux(35)
     tick(500)
-    assert.deepEqual(writes, [[2000, 'one', 40], [2500, 'one', 35]])
+    assert.deepEqual(writes, [[2000, 'one', 50], [2500, 'one', 55]])
+    tick(3000)
+    assert.deepEqual(writes.at(-1), [5000, 'one', 78])
     assert.ok(idle())
 })
 
@@ -235,7 +244,9 @@ test('disconnect and policy holds immediately cancel transitions, then resume fr
     assert.deepEqual(writes, [[1000, 'one', 25]])
     controller.setBlocked(false)
     tick(500)
-    assert.deepEqual(writes.slice(-2), [[32000, 'one', 35], [32500, 'one', 30]])
+    assert.deepEqual(writes.slice(-2), [[32000, 'one', 45], [32500, 'one', 50]])
+    tick(3000)
+    assert.deepEqual(writes.at(-1), [35000, 'one', 74])
     assert.ok(idle())
 })
 
@@ -250,12 +261,12 @@ test('refresh retains progress but hotplug, removal and curve edits re-evaluate 
     controller.setMonitors({})
     assert.ok(idle())
     controller.setMonitors({ A: { ...monitors.A, id: 'replacement', brightness: 34 } })
-    assert.deepEqual(writes.at(-1), [1500, 'replacement', 35])
-    settings.monitorSettings.A.curve = [{ lux: 0, brightness: 36 }, { lux: 100, brightness: 36 }]
+    assert.deepEqual(writes.at(-1), [1500, 'replacement', 39])
+    settings.sensors.homeAssistant.displays.A.curve = [{ lux: 0, brightness: 36 }, { lux: 100, brightness: 36 }]
     controller.configure(settings)
     tick(500)
     assert.deepEqual(writes.at(-1), [2000, 'replacement', 36])
-    settings.monitorSettings.A.enabled = false
+    settings.sensors.homeAssistant.displays.A.enabled = false
     controller.configure(settings)
     controller.setLux(100)
     assert.ok(idle())

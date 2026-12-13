@@ -1,7 +1,6 @@
 const { YoctoLightSensor } = require('./sensors/yocto-light-sensor');
 const { FakeLightSensor } = require('./sensors/fake-light-sensor');
 const { WindowsAmbientLightSensor } = require('./sensors/windows-ambient-light-sensor');
-const { defaultHomeAssistant, publicOptions } = require('./sensors/home-assistant');
 
 const defaultSettings = {
     enabled: false,
@@ -14,8 +13,7 @@ const defaultSettings = {
         fake: {
             overriddenLux: 50
         },
-        windows: {},
-        homeAssistant: defaultHomeAssistant
+        windows: {}
     },
     monitorSettings: {}
 };
@@ -30,12 +28,12 @@ function clone(data) {
 }
 
 class LightSensor {
-    constructor(homeAssistant) {
+    constructor(extraSensors = {}) {
         this.sensors = {
             yocto: new YoctoLightSensor(),
             fake: new FakeLightSensor(),
             windows: new WindowsAmbientLightSensor(),
-            homeAssistant,
+            ...extraSensors,
         };
         this.active = null;
         this.revision = 0;
@@ -54,7 +52,6 @@ class LightSensor {
      * @property {string} sensors.yocto.hubUrl - Connection URL for the Yocto hub.
      * @property {Object} sensors.fake - Configuration for the fake sensor.
      * @property {number} sensors.fake.overriddenLux - Lux value to override when using the fake sensor.
-     * @property {typeof defaultHomeAssistant} sensors.homeAssistant
      * @property {Object<string, MonitorSettings>} monitorSettings - Map of monitor IDs to their settings.
      *
      * @typedef {Object} MonitorSettings
@@ -100,7 +97,7 @@ class LightSensor {
                     console.error(`Error connecting ${newSettings.active} sensor:`, e);
                 }
             }
-            if (revision !== this.revision || desired === this.sensors.homeAssistant) return;
+            if (revision !== this.revision || desired?.connectAppliesSettings) return;
         }
 
         // If active sensor exists, update its settings
@@ -203,10 +200,13 @@ class LightSensor {
             healed = true;
             settings.sensors.windows = clone(defaultSettings.sensors.windows);
         }
-        const homeAssistant = publicOptions(settings.sensors.homeAssistant);
-        if (JSON.stringify(settings.sensors.homeAssistant) !== JSON.stringify(homeAssistant)) {
-            healed = true;
-            settings.sensors.homeAssistant = homeAssistant;
+        for (const [name, sensor] of Object.entries(this.sensors)) {
+            if (typeof sensor.healOptions !== 'function') continue;
+            const options = sensor.healOptions(settings.sensors[name], settings);
+            if (JSON.stringify(settings.sensors[name]) !== JSON.stringify(options)) {
+                healed = true;
+                settings.sensors[name] = options;
+            }
         }
         if (settings.monitorSettings === undefined) {
             healed = true;

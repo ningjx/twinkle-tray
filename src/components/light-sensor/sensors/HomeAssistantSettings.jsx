@@ -210,21 +210,23 @@ export function HomeAssistantSettings({ T, lightSensorSettings, monitors }) {
     isAdjustableDisplay(m) && !window.settings.hideDisplays?.[m.key]
   );
   // Merge quick edits while the preload coalesces updates. Connection details
-  // always come from the main process, even after editing a curve.
+  // always come from the main process, even after editing a curve. Display
+  // settings are HA's own, so switching sensors does not inherit them.
   const [changes, setChanges] = useState({ options: {}, displays: {} });
   const options = { ...config, ...changes.options };
-  const monitorSettings = { ...lightSensorSettings.monitorSettings, ...changes.displays };
+  const displaySettings = { ...config.displays, ...changes.displays };
   function updateOptions(patch, displays = changes.displays, flush = false) {
     const next = { options: { ...changes.options, ...patch }, displays };
     setChanges(next);
     window.sendSettings({ lightSensor: {
       ...lightSensorSettings,
-      sensors: { ...lightSensorSettings.sensors, homeAssistant: { ...config, ...next.options } },
-      monitorSettings: { ...lightSensorSettings.monitorSettings, ...displays }
+      sensors: { ...lightSensorSettings.sensors, homeAssistant: {
+        ...config, ...next.options, displays: { ...config.displays, ...next.displays }
+      } }
     } }, { flush });
   }
   function updateMonitor(key, patch) {
-    const previous = monitorSettings[key] || { enabled: false, minLux: 5, maxLux: 250 };
+    const previous = displaySettings[key] || { enabled: false };
     updateOptions({}, { ...changes.displays, [key]: { ...previous, ...patch } }, !!patch.curve);
   }
 
@@ -238,7 +240,7 @@ export function HomeAssistantSettings({ T, lightSensorSettings, monitors }) {
         {!displays.length && <SettingsChild title={T.t("GENERIC_NO_COMPATIBLE_DISPLAYS")} />}
         {displays.map((monitor, index) =>
           <DisplaySettings key={monitor.key} T={T} monitor={monitor} index={index} status={status}
-            config={monitorSettings[monitor.key] || {}} onChange={patch => updateMonitor(monitor.key, patch)} />
+            config={displaySettings[monitor.key] || {}} onChange={patch => updateMonitor(monitor.key, patch)} />
         )}
       </SettingsOption>
       <SettingsOption className="ha-settings" title={T.t("SETTINGS_HA_OPTIONS")} description={T.t("SETTINGS_HA_OPTIONS_DESC")}>

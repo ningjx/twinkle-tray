@@ -80,29 +80,38 @@ export function LightSensorSettings({ T, renderToggle, monitors }) {
   }, [lightSensorSettings]);
 
 
-  const sensorTypeChanged = useCallback((e) => {
-    const newActive = e.target.value;
-    clearTimeout(sensorIntervalTimer.current);
-    window.sendSettings({ lightSensor: { ...lightSensorSettings, active: newActive } });
-  }, [lightSensorSettings]);
-
   const [sensorInterval, setSensorInterval] = useState(lightSensorSettings.sensorPollingInterval || 5);
   const sensorIntervalTimer = useRef(null);
+  const pendingInterval = useRef(null);
 
-  useEffect(() => () => clearTimeout(sensorIntervalTimer.current), []);
+  // A debounced interval must not be lost when switching pages or sensors.
+  const flushSensorInterval = useCallback(() => {
+    clearTimeout(sensorIntervalTimer.current);
+    sensorIntervalTimer.current = null;
+    if (pendingInterval.current === null) return;
+    window.sendSettings({ lightSensor: { ...window.settings.lightSensor, sensorPollingInterval: pendingInterval.current } });
+    pendingInterval.current = null;
+  }, []);
+
+  useEffect(() => () => flushSensorInterval(), [flushSensorInterval]);
 
   useEffect(() => {
     setSensorInterval(lightSensorSettings.sensorPollingInterval || 5);
   }, [lightSensorSettings.sensorPollingInterval]);
 
+  const sensorTypeChanged = useCallback((e) => {
+    const newActive = e.target.value;
+    flushSensorInterval();
+    window.sendSettings({ lightSensor: { ...lightSensorSettings, active: newActive } });
+  }, [lightSensorSettings, flushSensorInterval]);
+
   const sensorIntervalChanged = useCallback((e) => {
     const newInterval = Number(e.target.value);
     setSensorInterval(newInterval);
+    pendingInterval.current = newInterval;
     clearTimeout(sensorIntervalTimer.current);
-    sensorIntervalTimer.current = setTimeout(() => {
-      window.sendSettings({ lightSensor: { ...window.settings.lightSensor, sensorPollingInterval: newInterval } });
-    }, 1000);
-  }, []);
+    sensorIntervalTimer.current = setTimeout(flushSensorInterval, 1000);
+  }, [flushSensorInterval]);
   return (
     <>
       <div className="pageSection">

@@ -1,19 +1,56 @@
 const fs = require('node:fs');
-const { HomeAssistantTransport, getWebSocketUrl, validateConfig } = require('./home-assistant-transport');
-const { HomeAssistantBrightness } = require('../home-assistant-brightness');
+const { HomeAssistantTransport, getWebSocketUrl, validateConfig } = require('./transport');
+const { HomeAssistantBrightness, isValidCurve } = require('./brightness');
 
 const defaultHomeAssistant = {
-  url: '', entityId: '', smoothingSeconds: 3, threshold: 2, manualPauseMinutes: 5, transition: true
+  url: '', entityId: '', smoothingSeconds: 3, threshold: 2, manualPauseMinutes: 5, transition: true, displays: {}
 };
+
+function sanitizeDisplays(value) {
+  const displays = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return displays;
+  for (const [key, entry] of Object.entries(value)) {
+    if (!entry || typeof entry !== 'object') continue;
+    displays[key] = { enabled: entry.enabled === true };
+    if (isValidCurve(entry.curve)) {
+      displays[key].curve = entry.curve.map(point => ({ lux: point.lux, brightness: point.brightness }));
+    }
+  }
+  return displays;
+}
+
+// Settings written before displays had a dedicated section kept them in the
+// shared monitorSettings, where other sensors could inherit them. Copy them
+// once and remove the curve entries, which only this feature writes; entries
+// without a curve are only known to be ours on the active sensor.
+function migrateDisplays(settings) {
+  const displays = {};
+  for (const [key, entry] of Object.entries(settings?.monitorSettings || {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (isValidCurve(entry.curve)) {
+      displays[key] = { enabled: entry.enabled === true, curve: entry.curve };
+      delete settings.monitorSettings[key];
+    } else if (settings.active === 'homeAssistant' && entry.enabled === true) {
+      displays[key] = { enabled: true };
+    }
+  }
+  return displays;
+}
 
 // A normal settings message may be queued while a connection is being tested.
 // Only the dedicated, verified connection flow can replace the endpoint.
-function publicOptions(options, connection = options) {
+function publicOptions(options, connection = options, settings) {
   const result = { ...defaultHomeAssistant };
   for (const key of Object.keys(result)) {
+    if (key === 'displays') continue;
     const source = key === 'url' || key === 'entityId' ? connection : options;
     if (typeof source?.[key] === typeof result[key]) result[key] = source[key];
   }
+  const saved = settings?.sensors?.homeAssistant || connection;
+  const displays = options?.displays ?? saved?.displays;
+  result.displays = displays === undefined && settings
+    ? migrateDisplays(settings)
+    : sanitizeDisplays(displays);
   return result;
 }
 
@@ -54,14 +91,18 @@ class HomeAssistantCredentials {
 }
 
 class HomeAssistantSensor {
-  constructor({ credentials, apply, notify, canAdjust = () => true, Transport = HomeAssistantTransport }) {
+  constructor({ credentials, apply, notify, canAdjust = () => true, onRelease = () => {}, Transport = HomeAssistantTransport }) {
     this.name = 'homeAssistant';
     this.credentials = credentials;
     this.notify = notify;
     this.canAdjust = canAdjust;
+    this.onRelease = onRelease;
     this.Transport = Transport;
+    // connect() applies options itself, so LightSensor must not repeat it.
+    this.connectAppliesSettings = true;
     this.active = false;
     this.generation = 0;
+    this.released = false;
     this.status = { state: 'disconnected', hasToken: false, currentLux: null, lastReadingAt: null, targets: {}, blocked: false };
     this.brightness = new HomeAssistantBrightness({
       apply,
@@ -77,6 +118,10 @@ class HomeAssistantSensor {
   initialize(settings, monitors) {
     this.settings = settings;
     this.setMonitors(monitors);
+  }
+
+  healOptions(options, settings) {
+    return publicOptions(options, options, settings);
   }
 
   setMonitors(monitors) {
@@ -107,6 +152,7 @@ class HomeAssistantSensor {
 
   connect(settings = this.settings) {
     this.active = true;
+    this.released = false;
     this.settings = settings;
     this.brightness.setBlocked(this.status.blocked);
     this.brightness.configure(settings);
@@ -132,16 +178,26 @@ class HomeAssistantSensor {
     this._publish({ state: 'disconnected', error: undefined, currentLux: null, lastReadingAt: null });
   }
 
+  _release() {
+    if (this.released) return;
+    this.released = true;
+    this.onRelease();
+  }
+
   disconnect() {
+    const wasActive = this.active;
     this.active = false;
     this.suspend();
     this.brightness.stop();
+    if (wasActive) this._release();
   }
 
   forget() {
+    const hadToken = this.status.hasToken;
     this.suspend();
     this.credentials.forget();
     this._publish({ hasToken: false });
+    if (hadToken) this._release();
     return this.status;
   }
 
@@ -217,6 +273,7 @@ class HomeAssistantSensor {
           }
           this.cancelTest = null;
           this.generation++;
+          this.released = false;
           this.transport?.stop();
           this.transport = candidate;
           this.settings = saveConnection({ url, entityId });

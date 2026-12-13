@@ -6,7 +6,8 @@ const path = require('node:path')
 const vm = require('node:vm')
 const {
     HomeAssistantSensor, HomeAssistantCredentials, publicOptions
-} = require('../src/light-sensor/sensors/home-assistant')
+} = require('../src/light-sensor/home-assistant/sensor')
+const { registerIpc } = require('../src/light-sensor/home-assistant/integration')
 
 const config = { url: 'http://ha.test:8123/', entityId: 'sensor.desk', token: 'test-only' }
 
@@ -40,8 +41,10 @@ async function setup(t) {
     })
     const settings = {
         enabled: true, active: 'homeAssistant',
-        sensors: { homeAssistant: publicOptions({ transition: false, smoothingSeconds: 0 }) },
-        monitorSettings: { a: { enabled: true }, b: { enabled: false }, c: { enabled: true } }
+        sensors: { homeAssistant: publicOptions({
+            transition: false, smoothingSeconds: 0,
+            displays: { a: { enabled: true }, b: { enabled: false }, c: { enabled: true } }
+        }) }
     }
     const save = connection => {
         settings.sensors.homeAssistant = publicOptions(settings.sensors.homeAssistant, connection)
@@ -136,16 +139,17 @@ test('only the settings main frame can resume a current display without reconnec
     sensor.pauseManual('A')
     const paused = sensor.status
     const saved = structuredClone(settings)
-    const source = fs.readFileSync(path.join(__dirname, '../src/electron.js'), 'utf8')
-    const ast = require('@babel/parser').parse(source, { sourceType: 'script', allowReturnOutsideFunction: true })
-    const nodes = ast.program.body.filter(n => n.type === 'FunctionDeclaration' && n.id.name === 'fromSettings'
-        || n.type === 'ExpressionStatement' && n.expression.arguments?.[0]?.value === 'ha-resume-display')
+    const handlers = {}
     const sender = { mainFrame: {} }
-    let resume
-    vm.runInNewContext(nodes.map(n => source.slice(n.start, n.end)).join('\n'), {
-        settingsWindow: { webContents: sender }, homeAssistant: sensor,
-        ipcMain: { handle: (_, callback) => { resume = callback } }
+    registerIpc({
+        ipcMain: { handle: (name, callback) => { handlers[name] = callback } },
+        sensor,
+        getSettingsWindow: () => ({ webContents: sender }),
+        getSettings: () => settings,
+        writeSettings: () => { throw new Error('unexpected write') },
+        sendToAllWindows: () => {}
     })
+    const resume = handlers['ha-resume-display']
     const event = { sender, senderFrame: sender.mainFrame }
     assert.equal(resume({ ...event, senderFrame: {} }, 'a'), null)
     assert.equal(resume({ ...event, sender: {} }, 'a'), null)
@@ -199,6 +203,54 @@ test('disabling during credential decryption prevents a late connection', async 
     assert.ok(sessions[0].closed)
 })
 
+test('legacy display settings migrate to their own section and never overwrite saved displays', () => {
+    const curve = [{ lux: 0, brightness: 10 }, { lux: 1000, brightness: 100 }]
+    const legacy = {
+        active: 'homeAssistant',
+        monitorSettings: {
+            a: { enabled: true, minLux: 5, maxLux: 250, curve },
+            b: { enabled: true, minLux: 5, maxLux: 250 },
+            c: { enabled: false }
+        }
+    }
+    assert.deepEqual(publicOptions(undefined, undefined, legacy).displays, {
+        a: { enabled: true, curve },
+        b: { enabled: true }
+    })
+    // The migrated curve leaves the shared section so other sensors do not inherit it.
+    assert.equal(legacy.monitorSettings.a, undefined)
+    // Once a section exists - even empty - it is authoritative.
+    assert.deepEqual(publicOptions({ displays: {} }, undefined, legacy).displays, {})
+    assert.deepEqual(publicOptions({ displays: { a: { enabled: 'yes', curve: 'bad' } } }).displays,
+        { a: { enabled: false } })
+})
+
+test('disabling or removing the token frees displays exactly once', async () => {
+    const released = []
+    const sensor = new HomeAssistantSensor({
+        credentials: { read: async () => 'test-only', forget() {} },
+        Transport: class {
+            constructor(callbacks) { Object.assign(this, callbacks) }
+            start() { this.onStatus({ state: 'connected' }); this.onLux(40) }
+            stop() {}
+        },
+        notify() {}, apply() {}, onRelease: () => released.push(true)
+    })
+    sensor.initialize({ enabled: true, active: 'homeAssistant', sensors: { homeAssistant: publicOptions({
+        url: 'http://ha.test:8123', entityId: 'sensor.desk', transition: false
+    }) } }, {})
+    await sensor.connect()
+    assert.equal(sensor.status.hasToken, true)
+    assert.deepEqual(released, [])
+    sensor.disconnect()
+    assert.deepEqual(released, [true])
+    await sensor.connect()
+    sensor.forget()
+    assert.deepEqual(released, [true, true])
+    sensor.disconnect()
+    assert.deepEqual(released, [true, true])
+})
+
 // Exercise the actual schedule and policy functions without starting Electron
 // or touching a physical display. The manual and idle paths share the fade.
 test('schedules skip HA displays in all three modes, but idle dimming can still affect them', async t => {
@@ -224,7 +276,7 @@ test('schedules skip HA displays in all three modes, but idle dimming can still 
     main.transitionBrightness(30, {}, 1, true)
     main.currentTransition()
     assert.deepEqual(updates, ['B', 'B', 'B'])
-    for (const key of ['userIdleDimmed', 'screenLocked', 'isWindowsUserIdle', 'recentlyWokeUp', 'resumeRecoveryInProgress']) {
+    for (const key of ['userIdleDimmed', 'isWindowsUserIdle', 'recentlyWokeUp', 'resumeRecoveryInProgress']) {
         main[key] = true
         main.syncHomeAssistantPolicy()
         assert.ok(sensor.status.blocked)

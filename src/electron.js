@@ -106,24 +106,28 @@ const SunCalc = require('suncalc')
 
 // Light Sensor
 const { LightSensor, defaultLightSensorSettings } = require('./light-sensor/light-sensor');
-const { HomeAssistantSensor, HomeAssistantCredentials, publicOptions } = require('./light-sensor/sensors/home-assistant')
-const homeAssistant = new HomeAssistantSensor({
-  credentials: new HomeAssistantCredentials(
-    path.join(configFilesDir, isDev ? 'home-assistant-dev.bin' : 'home-assistant.bin'),
-    require('electron').safeStorage
-  ),
-  notify: status => {
-    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.webContents.send('ha-status', status)
-  },
-  apply: (id, level) => {
-    // HA owns its per-display write timer. Don't enqueue a second delayed
-    // write that could outlive a manual override, or cancel another screen's fade.
-    updateBrightness(id, level, true, 'brightness', false)
-    sendToAllWindows('monitors-updated', monitors)
-  },
-  canAdjust: monitor => !settings.hideDisplays?.[monitor.key] && (monitor.type !== 'none' || usesGammaSlider(monitor))
+const { createHomeAssistantIntegration, publicOptions } = require('./light-sensor/home-assistant')
+const homeAssistantIntegration = createHomeAssistantIntegration({
+  configFilesDir, isDev, ipcMain,
+  safeStorage: require('electron').safeStorage,
+  getSettingsWindow: () => settingsWindow,
+  getSettings: () => settings,
+  writeSettings,
+  sendToAllWindows,
+  // HA owns its per-display write timer. Don't enqueue a second delayed write
+  // that could outlive a manual override, or cancel another screen's fade.
+  applyBrightness: (id, level) => updateBrightness(id, level, true, 'brightness', false),
+  getMonitors: () => monitors,
+  canAdjust: monitor => !settings.hideDisplays?.[monitor.key] && (monitor.type !== 'none' || usesGammaSlider(monitor)),
+  onRelease: () => {
+    // Displays freed from HA should rejoin the current time-of-day event now.
+    if (isAppQuitting) return
+    lastTimeEvent = false
+    applyCurrentAdjustmentEvent(true)
+  }
 })
-const lightSensor = new LightSensor(homeAssistant)
+const homeAssistant = homeAssistantIntegration.sensor
+const lightSensor = new LightSensor({ homeAssistant })
 let lightSensorsStarted = false
 
 function startLightSensors() {
@@ -137,7 +141,7 @@ function syncHomeAssistantPolicy() {
   homeAssistant.setBlocked(Boolean(
     isAppQuitting || !monitorsThreadReady || isWindowsUserIdle || userIdleDimmed ||
     recentlyWokeUp || resumeRecoveryInProgress || displaysMayBeIdleBlocks.length ||
-    (screenLocked && settings.disableOnLockScreen) || currentProfile?.setBrightness
+    currentProfile?.setBrightness
   ))
 }
 
@@ -2351,6 +2355,17 @@ function getLocalization() {
     }
   }
 
+  // Feature copy lives in its own folder to keep upstream translation files clean.
+  const featureStrings = lang => {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(__dirname, `/localization/home-assistant/${lang}.json`)))
+    } catch {
+      return {}
+    }
+  }
+  Object.assign(localization.default, featureStrings('en'))
+  if (localization.detected !== 'en') Object.assign(localization.desired, featureStrings(localization.detected))
+
   T = new Translate(localization.desired, localization.default)
   sendToAllWindows("localization-updated", localization)
 
@@ -2371,6 +2386,7 @@ async function getAllLanguages() {
       if (!err) {
         let languages = []
         for (let file of files) {
+          if (!file.endsWith('.json')) continue
           try {
             const langText = fs.readFileSync(path.join(__dirname, `/localization/`, file))
             const langName = JSON.parse(langText)["LANGUAGE"]
@@ -2450,34 +2466,7 @@ ipcMain.on('send-settings', (event, data) => {
   writeSettings(data.newSettings, true, data.sendUpdate)
 })
 
-// Never log the dedicated credential payload or echo it back to a window.
-function fromSettings(event) {
-  return settingsWindow && event.sender === settingsWindow.webContents && event.senderFrame === event.sender.mainFrame
-}
-
-ipcMain.handle('ha-status', event => fromSettings(event) ? homeAssistant.status : null)
-ipcMain.handle('ha-resume-display', (event, key) => {
-  if (!fromSettings(event)) return null
-  return homeAssistant.resumeDisplay(key)
-})
-ipcMain.handle('ha-forget', event => {
-  if (!fromSettings(event)) return null
-  return homeAssistant.forget()
-})
-ipcMain.handle('ha-connect', (event, input) => {
-  if (!fromSettings(event)) return null
-  return homeAssistant.testAndSave(input, connection => {
-    const { sensors } = settings.lightSensor
-    const updated = {
-      ...settings.lightSensor,
-      sensors: { ...sensors, homeAssistant: publicOptions(sensors.homeAssistant, connection) }
-    }
-    // The tested socket has already been adopted. Don't reconnect a second time.
-    writeSettings({ lightSensor: updated }, false)
-    sendToAllWindows('settings-updated', settings)
-    return updated
-  })
-})
+homeAssistantIntegration.registerIpc()
 
 ipcMain.on('request-ddc-safety-status', event => {
   sendDDCSafetyStatus(event.sender)
@@ -3982,6 +3971,9 @@ ipcMain.on('set-vcp', (e, values) => {
   const raw = (values.raw === true)
   if (raw && (!Number.isInteger(values.value) || values.value < 0 || values.value > 0xFFFF)) return
   setRecentlyInteracted(true)
+  const display = Object.values(monitors).find(m => m.id === values.monitor)
+  // A direct brightness write from a debug slider is a manual adjustment.
+  if (display && (values.code === 'brightness' || parseInt(values.code) === display.brightnessType)) homeAssistant.pauseManual(display.id)
   updateBrightnessThrottle(values.monitor, values.value, false, true, values.code, raw)
 })
 ipcMain.on('set-sdr-brightness', (e, values) => {
@@ -3992,6 +3984,8 @@ ipcMain.on('set-sdr-brightness', (e, values) => {
 })
 ipcMain.on('set-gamma-brightness', (e, values) => {
   setRecentlyInteracted(true)
+  const display = Object.values(monitors).find(m => m.id === values.monitor)
+  if (display && usesGammaSlider(display)) homeAssistant.pauseManual(display.id)
   setGammaBrightnessThrottle(values.monitor, values.value)
 })
 
@@ -5645,7 +5639,6 @@ function handleMonitorChange(t, e, d) {
 // Monitor system power/lock state to avoid accidentally tripping the WMI
 // auto-disabler and to coalesce the events Windows emits during resume.
 let recentlyWokeUp = false
-let screenLocked = false
 let recentlyWokeUpTimeout = false
 let resumeRecoveryInProgress = false
 let resumeRecoveryHandled = false
@@ -5792,7 +5785,6 @@ powerMonitor.on("suspend", () => {
 })
 powerMonitor.on("lock-screen", () => {
   console.log("Event: lock-screen");
-  screenLocked = true
   if (settings.disableOnLockScreen) {
     recentlyWokeUp = true
     syncHomeAssistantPolicy()
@@ -5801,8 +5793,6 @@ powerMonitor.on("lock-screen", () => {
 })
 powerMonitor.on("unlock-screen", () => {
   console.log("Event: unlock-screen");
-  screenLocked = false
-  syncHomeAssistantPolicy()
   if (recentlyWokeUp) {
     if(resumeRecoveryInProgress) {
       console.log("Resume recovery is already handling unlock-screen.")
